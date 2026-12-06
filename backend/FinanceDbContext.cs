@@ -94,4 +94,8 @@ public sealed class EnableBankingConfig
     public string? AspspCountry { get; set; }
     public string? SessionId { get; set; }
     public string? AccountIban { get; set; }
+    // Einmal-Token fuer /api/consent-callback - identifiziert den Nutzer unabhaengig vom
+    // Login-Cookie (das beim Redirect von der Bank/2FA-App nicht zuverlaessig mitkommt).
+    // Nach erfolgreichem Callback sofort wieder auf null gesetzt (Single-Use).
+    public string? ConsentState { get; set; }
 }

@@ -172,6 +172,15 @@ using (var scope = app.Services.CreateScope())
     db.Database.ExecuteSqlRaw("""DROP INDEX IF EXISTS "IX_Categories_Name" """);
     db.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_Categories_UserId_Name" ON "Categories" ("UserId", "Name")""");
 
+    try
+    {
+        db.Database.ExecuteSqlRaw("""ALTER TABLE "EnableBankingConfigs" ADD COLUMN "ConsentState" TEXT""");
+    }
+    catch (SqliteException ex) when (ex.Message.Contains("duplicate column name"))
+    {
+        // Spalte existiert schon.
+    }
+
     db.Database.ExecuteSqlRaw("""
         CREATE TABLE IF NOT EXISTS "PasswordResetTokens" (
             "Token" TEXT NOT NULL CONSTRAINT "PK_PasswordResetTokens" PRIMARY KEY,
@@ -198,21 +207,33 @@ app.MapPost("/api/consent-link", async (HttpContext http, EnableBankingClient ba
     var config = await RequireConfigAsync(http, db);
     if (string.IsNullOrEmpty(config.AspspName))
         throw new InvalidOperationException("AspspName fehlt - siehe GET /api/institutions.");
-    var url = await bank.StartAuthorizationAsync(config.AppId!, protector.Unprotect(config.PrivateKeyPem!), config.AspspName, config.AspspCountry ?? "DE");
+    // state identifiziert spaeter in /api/consent-callback den Nutzer - bewusst nicht ueber das
+    // Login-Cookie, das bei manchen Banken (Redirect ueber die Banking-App/2FA, anderer Browser-
+    // Kontext) auf dem Rueckweg nicht zuverlaessig ankommt und den Callback sonst mit 401 scheitern laesst.
+    var state = Guid.NewGuid().ToString("N");
+    config.ConsentState = state;
+    await db.SaveChangesAsync();
+    var url = await bank.StartAuthorizationAsync(config.AppId!, protector.Unprotect(config.PrivateKeyPem!), config.AspspName, config.AspspCountry ?? "DE", state);
     return Results.Ok(new { url });
 }).RequireAuthorization();
 
 // Redirect-Ziel nach dem Bank-Login: tauscht den Code gegen eine SessionId und speichert sie verschluesselt.
-app.MapGet("/api/consent-callback", async (string code, HttpContext http, EnableBankingClient bank, FinanceDbContext db, SecretProtector protector) =>
+// Bewusst OHNE RequireAuthorization - dieser Request kommt direkt von der Bank (Cross-Site-Redirect,
+// teils ueber die Banking-App/2FA) und das Login-Cookie kommt dabei nicht zuverlaessig an. Der
+// "state" aus /api/consent-link identifiziert stattdessen eindeutig den Nutzer; er ist ein
+// Einmal-Zufallswert (Guid) und wird nach Gebrauch sofort geloescht (kein Replay moeglich).
+app.MapGet("/api/consent-callback", async (string code, string state, EnableBankingClient bank, FinanceDbContext db, SecretProtector protector) =>
 {
-    var config = await RequireConfigAsync(http, db);
+    var config = await db.EnableBankingConfigs.FirstOrDefaultAsync(c => c.ConsentState == state);
+    if (config is null) return Results.BadRequest("Ungueltiger oder abgelaufener Consent-Link - bitte erneut ueber \"Bank verbinden\" starten.");
     var sessionId = await bank.CreateSessionAsync(config.AppId!, protector.Unprotect(config.PrivateKeyPem!), code);
     config.SessionId = protector.Protect(sessionId);
+    config.ConsentState = null;
     await db.SaveChangesAsync();
     // Zurueck in die SPA statt einer nackten Textseite - App.tsx zeigt anhand des
     // Query-Parameters eine Erfolgsmeldung und entfernt ihn danach aus der URL.
     return Results.Redirect("/?bankConnected=1");
-}).RequireAuthorization();
+});
 
 app.MapPost("/api/refresh", async (HttpContext http, EnableBankingClient bank, CategorizationService categorizer, FinanceDbContext db, SecretProtector protector, DateOnly? from, DateOnly? to) =>
 {

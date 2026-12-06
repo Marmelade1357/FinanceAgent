@@ -10,7 +10,7 @@ namespace FinanceDuck.Api;
 public sealed class EnableBankingClient(HttpClient http, IConfiguration configuration)
 {
     // Einmalig bei der Ersteinrichtung: Link im Browser oeffnen, Volksbank-Login bestaetigen.
-    public async Task<string> StartAuthorizationAsync(string appId, string privateKeyPem, string aspspName, string aspspCountry)
+    public async Task<string> StartAuthorizationAsync(string appId, string privateKeyPem, string aspspName, string aspspCountry, string state)
     {
         AuthenticateRequest(appId, privateKeyPem);
         // Konfigurierbar statt hartcodiert: auf einem gemeinsam genutzten Pi zeigt eine feste
@@ -22,7 +22,7 @@ public sealed class EnableBankingClient(HttpClient http, IConfiguration configur
             aspsp = new { name = aspspName, country = aspspCountry },
             access = new { valid_until = DateTime.UtcNow.AddDays(90).ToString("o") },
             redirect_url = redirectUrl,
-            state = Guid.NewGuid().ToString("N"),
+            state,
             psu_type = "personal"
         });
         await EnsureOkAsync(res);
